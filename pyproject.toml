@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "digest-board"
+version = "0.1.0"
+description = "Daily action digest board (draft-only Gmail + read-only WhatsApp)"
+requires-python = ">=3.11"
+
+[project.scripts]
+digest-board = "digest_board.server:main"
+
+[tool.setuptools.packages.find]
+include = ["digest_board*"]
+
+[tool.setuptools.package-data]
+digest_board = ["*.html", "*.js", "*.webmanifest", "*.png"]

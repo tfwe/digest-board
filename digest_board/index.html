@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Digest Board</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#0b0b0c">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<style>
+  :root{--bg:#0f1115;--card:#181c23;--border:#262c36;--text:#e6eaf2;--muted:#8e97a8;--accent:#4f8cff;--ok:#2ea043;--err:#f85149;--btn:#222834}
+  *{box-sizing:border-box}
+  body{margin:0;padding:14px 14px 64px;background:var(--bg);color:var(--text);font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;max-width:680px;margin-inline:auto}
+  header{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+  h1{font-size:20px;margin:0}
+  .sub{font-size:12px;color:var(--muted)}
+  button,a.btn{appearance:none;border:1px solid var(--border);background:var(--btn);color:var(--text);border-radius:10px;padding:12px 16px;min-height:44px;font:600 15px/1.1 inherit;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
+  button:disabled{opacity:.5;cursor:wait}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .err{background:#2d1416;border:1px solid var(--err);color:#ffb4b0;padding:12px 14px;border-radius:10px;margin-bottom:14px;display:none}
+  .spin{display:flex;align-items:center;gap:10px;color:var(--muted);padding:18px 0}
+  .dot{width:18px;height:18px;border:3px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:sp .8s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  h2{font-size:14px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin:20px 0 8px}
+  .sec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:20px 0 8px}
+  .sec-head h2{margin:0}
+  button.sm{padding:8px 12px;min-height:36px;font-size:13px}
+  details.subsec{margin-top:10px}
+  details.subsec summary{cursor:pointer;color:var(--muted);font-size:13px;padding:6px 0}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:14px;margin-bottom:10px}
+  .title{font-weight:600;margin-bottom:4px;word-break:break-word}
+  .meta{font-size:13px;color:var(--muted);margin-bottom:10px;word-break:break-word}
+  .actions{display:flex;gap:8px;flex-wrap:wrap}
+  .snip{color:var(--muted);font-size:13px;margin:-4px 0 10px;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+  a.btn.subtle{opacity:.7;font-weight:500;border-style:dashed}
+  pre.body{white-space:pre-wrap;font:inherit;color:var(--text);font-size:14px;margin:10px 0 0;max-height:40vh;overflow:auto}
+  .empty{color:var(--muted);font-size:14px;padding:8px 0}
+  .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ok);color:#fff;padding:10px 18px;border-radius:999px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .2s}
+  .toast.show{opacity:1}
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Digest Board</h1><div id="gen" class="sub">Loading…</div></div>
+  <button id="refresh" onclick="loadItems()">Refresh</button>
+</header>
+<div id="err" class="err"></div>
+<div id="spin" class="spin"><div class="dot"></div><span>Fetching open items…</span></div>
+<main id="main" hidden>
+  <h2>Reply needed (<span id="c-email">0</span>)</h2><div id="l-email"></div>
+  <h2>WhatsApp (<span id="c-wa">0</span>)</h2><div id="l-wa"></div>
+  <h2>Todo (<span id="c-todo">0</span>)</h2><div id="l-todo"></div>
+  <h2>Waiting (<span id="c-waiting">0</span>)</h2><div id="l-waiting"></div>
+  <div id="s-merged-waiting" hidden>
+    <h2>Merged into a later thread (<span id="c-waiting-merged">0</span>)</h2><div id="l-waiting-merged"></div>
+  </div>
+  <div id="s-recent-waiting" hidden>
+    <h2>Auto-resolved today (<span id="c-waiting-recent">0</span>)</h2><div id="l-waiting-recent"></div>
+  </div>
+  <div class="sec-head">
+    <h2>Marketing (<span id="c-mkt">0</span>)</h2>
+    <button id="sweep-all-btn" class="primary sm" onclick="sweepAllSafe(this)" hidden>Sweep all safe</button>
+  </div>
+  <div id="l-mkt"></div>
+  <details id="d-held" class="subsec" hidden>
+    <summary>Held back by safety rails (<span id="c-held">0</span>)</summary>
+    <div id="l-held"></div>
+  </details>
+  <details id="d-filed" class="subsec" open>
+    <summary>Filed — last 30 days (<span id="c-filed">0</span>)</summary>
+    <div id="l-filed"></div>
+  </details>
+</main>
+<div id="toast" class="toast">Dismissed</div>
+<script>
+const FETCH_TIMEOUT_MS = 15000;
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// Reply in Gmail is a mailto: link. On this device (Pixel 8, measured over adb) https links
+// resolve to the browser, not Gmail, and an intent with package= makes Chrome show the Play
+// Store page; mailto: is the one scheme that reaches the Gmail app.
+function isAndroid(){
+  return /Android/i.test(navigator.userAgent);
+}
+function replyHref(x){
+  return 'mailto:'+esc(x.sender_email)+'?subject='+encodeURIComponent(x.reply_subject||'');
+}
+function replyTarget(){
+  // Same-tab on Android so the mailto hand-off keeps the tap's gesture; _blank elsewhere.
+  return isAndroid() ? '_self' : '_blank';
+}
+function replyRel(){
+  return replyTarget() === '_self' ? '' : ' rel="noopener"';
+}
+function gmailWeb(id){
+  return 'https://mail.google.com/mail/u/0/#inbox/'+encodeURIComponent(id);
+}
+// Shown on the card only on Android: the way to read the thread in a browser.
+function webFallbackLink(id){
+  if(!isAndroid()) return '';
+  return '<a class="btn subtle" href="'+esc(gmailWeb(id))+'" target="_blank" rel="noopener">or open on the web</a>';
+}
+let toastTimer;
+function showToast(msg){const t=$('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),1800)}
+function showErr(msg){const e=$('err');e.textContent=msg;e.style.display=msg?'block':'none'}
+
+async function loadItems(){
+  $('spin').style.display='flex';$('refresh').disabled=true;showErr('');
+  const ac=new AbortController();const timer=setTimeout(()=>ac.abort(),FETCH_TIMEOUT_MS);
+  try{
+    const r=await fetch('/api/items',{signal:ac.signal,cache:'no-store'});
+    if(!r.ok)throw new Error('HTTP '+r.status);
+    const d=await r.json();
+    render(d);
+    if(d.errors)showErr('Partial error: '+Object.entries(d.errors).map(([k,v])=>k+': '+v).join(' | '));
+    $('main').hidden=false;
+  }catch(e){
+    showErr('Could not load digest items: '+(e.name==='AbortError'?'request timed out':e.message));
+  }finally{
+    clearTimeout(timer);$('spin').style.display='none';$('refresh').disabled=false;
+  }
+}
+
+function render(d){
+  $('gen').textContent='Updated '+new Date(d.generated||Date.now()).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+  renderList('email',d.email||[],x=>`
+    <div class="title">${esc(x.subject||'(no subject)')}</div>
+    <div class="meta">${esc(x.from)} · ${esc(x.date)}</div>
+    ${x.snippet?`<div class="snip">${esc(x.snippet)}</div>`:''}
+    <div class="actions">
+      <button class="primary" onclick="readMessage(this,${esc(JSON.stringify(x.id))})">Read</button>
+      <button onclick="ack(this,'email',${esc(JSON.stringify(x.id))},${esc(JSON.stringify({from:x.from,subject:x.subject}))})">No reply needed</button>
+      ${x.sender_email?`<a class="btn subtle" href="${replyHref(x)}" target="${replyTarget()}"${replyRel()}>Reply in Gmail</a>`:''}${webFallbackLink(x.id)}
+    </div>`);
+  renderList('wa',d.whatsapp||[],x=>`
+    <div class="title">${esc(x.label)} <span class="sub">(${x.count} msg)</span></div>
+    <div class="meta">${esc(x.ts)}${x.text ? ' · ' + esc(x.text) : ''}</div>
+    <div class="actions">
+      <button class="primary" onclick="ack(this,'whatsapp',${esc(JSON.stringify(x.id))},${esc(JSON.stringify({ts:x.ts}))})">No reply needed</button>
+      <button onclick="ack(this,'whatsapp_mute',${esc(JSON.stringify(x.id))},${esc(JSON.stringify({reason:'muted on digest board: '+(x.label||x.id)}))})">Mute</button>
+    </div>`);
+  renderList('todo',d.commitments||[],x=>`
+    <div class="title">${esc(x.text)}</div>
+    <div class="meta">Due ${esc(x.due)}${x.days?' ('+esc(x.days)+')':''}${x.origin?' · '+esc(x.origin):''}</div>
+    <div class="actions">
+      <button class="primary" onclick="ack(this,'commitment',${esc(JSON.stringify(x.id))},{})">Done</button>
+    </div>`);
+  const wait=d.waiting||{};
+  renderList('waiting',wait.open||[],x=>{
+    const when=x.days==null?'no due date':x.days<0?`OVERDUE ${-x.days}d`:`Due ${x.due} (${x.days===0?'today':'in '+x.days+'d'})`;
+    return `
+    <div class="title">${esc(x.counterpart)} · ${esc(x.subject)}</div>
+    <div class="meta">${esc(when)}${x.bumps?' · bumped '+esc(x.bumps)+'×':''}</div>
+    <div class="actions">
+      <button class="primary" onclick="ack(this,'waiting',${esc(JSON.stringify(x.key))},{})">Done</button>
+      <button onclick="ack(this,'waiting_bump',${esc(JSON.stringify(x.key))},{})">Bump 3d</button>
+    </div>`});
+  const mergedWait=wait.merged||[];
+  $('s-merged-waiting').hidden=!mergedWait.length;
+  renderList('waiting-merged',mergedWait,x=>`
+    <div class="title">${esc(x.counterpart)} · ${esc(x.subject)}</div>
+    <div class="meta">merged: ${esc(x.superseded_reason)}</div>
+    <div class="actions">
+      <button onclick="ack(this,'waiting_reopen',${esc(JSON.stringify(x.key))},{})">Not the same thing</button>
+    </div>`);
+  const recentWait=wait.recent||[];
+  $('s-recent-waiting').hidden=!recentWait.length;
+  renderList('waiting-recent',recentWait,x=>`
+    <div class="title">${esc(x.counterpart)} · ${esc(x.subject)}</div>
+    <div class="actions">
+      <button onclick="ack(this,'waiting_reopen',${esc(JSON.stringify(x.key))},{})">Re-open</button>
+    </div>`);
+  const mkt=d.marketing||{};
+  const cands=mkt.candidates||[];
+  const held=mkt.held_back||[];
+  const filed=mkt.filed||[];
+  $('sweep-all-btn').hidden=!cands.length;
+  renderList('mkt',cands,x=>`
+    <div class="title">${esc(x.subject||'(no subject)')}</div>
+    <div class="meta">${esc(x.from)} · ${esc(x.date)}</div>
+    <div class="actions">
+      <button class="primary" onclick="promoAction(this,'promo_file',${esc(JSON.stringify(x.id))},'Filed')">Unsubscribe + file</button>
+      <button onclick="promoAction(this,'promo_keep',${esc(JSON.stringify(x.sender_email||x.from))},'Added to never-touch')">Keep (never touch this sender)</button>
+    </div>`);
+  $('d-held').hidden=!held.length;
+  renderList('held',held,x=>`
+    <div class="title">${esc(x.subject||'(no subject)')}</div>
+    <div class="meta">${esc(x.from)} · ${esc(x.date)}<br>Held: ${esc((x.reasons||[]).join('; '))}</div>`);
+  renderList('filed',filed,x=>{
+    const u=x.unsubscribe||{};
+    const uTxt=u.method&&u.method!=='none'?`Unsubscribe (${u.method}): ${u.detail||u.status||''}`:'No unsubscribe target';
+    return `
+      <div class="title">${esc(x.subject||'(no subject)')}</div>
+      <div class="meta">${esc(x.sender)} · ${esc(x.timestamp)}<br>${esc(uTxt)}</div>
+      <div class="actions">
+        <button onclick="promoAction(this,'promo_undo',${esc(JSON.stringify(x.message_id))},'Restored to inbox')">Back to inbox</button>
+      </div>`;
+  });
+}
+
+function renderList(key,arr,tpl){
+  $('c-'+key).textContent=arr.length;
+  const el=$('l-'+key);
+  el.innerHTML=arr.length?arr.map(x=>`<div class="card" data-key="${key}">${tpl(x)}</div>`).join(''):'<div class="empty">Nothing here.</div>';
+}
+
+// On-demand full body. Nothing is fetched until Read is tapped; the per-card flag stops a
+// second tap from issuing a second request while the first is in flight.
+async function readMessage(btn,tid){
+  const card=btn.closest('.card');
+  if(card.dataset.reading==='1')return;
+  const shown=card.querySelector(':scope > pre.body');
+  if(shown){shown.remove();btn.textContent='Read';return}
+  if(card._body){card.appendChild(card._body);btn.textContent='Hide';return}
+  card.dataset.reading='1';btn.disabled=true;btn.textContent='Reading…';
+  const old=card.querySelector(':scope > .err');if(old)old.remove();
+  const ac=new AbortController();const timer=setTimeout(()=>ac.abort(),FETCH_TIMEOUT_MS);
+  try{
+    const r=await fetch('/api/message?thread='+encodeURIComponent(tid),{signal:ac.signal,cache:'no-store'});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok||!d.ok)throw new Error(d.error||'HTTP '+r.status);
+    const pre=document.createElement('pre');
+    pre.className='body';
+    pre.textContent=d.body||'';
+    card._body=pre;
+    card.appendChild(pre);
+    btn.textContent='Hide';
+  }catch(e){
+    const err=document.createElement('div');
+    err.className='err';err.style.display='block';
+    err.textContent='Could not read message: '+(e.name==='AbortError'?'request timed out':e.message);
+    card.appendChild(err);
+    btn.textContent='Read';
+  }finally{
+    clearTimeout(timer);card.dataset.reading='0';btn.disabled=false;
+  }
+}
+
+async function ack(btn,kind,id,extra){
+  const card=btn.closest('.card');btn.disabled=true;
+  const ac=new AbortController();const timer=setTimeout(()=>ac.abort(),FETCH_TIMEOUT_MS);
+  try{
+    const r=await fetch('/api/ack',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,id,extra}),signal:ac.signal});
+    const d=await r.json();
+    if(!r.ok||!d.ok)throw new Error(d.error||'HTTP '+r.status);
+    const key=card.dataset.key;card.remove();
+    const list=$('l-'+key);const left=list.querySelectorAll('.card').length;
+    $('c-'+key).textContent=left;if(!left)list.innerHTML='<div class="empty">Nothing here.</div>';
+    showToast(kind==='whatsapp_mute'?'Muted':kind==='waiting_reopen'?'Re-opened':kind==='waiting_bump'?(extra&&extra.undo?'Bump undone':'Bumped 3d'):'Dismissed');
+    if(kind.startsWith('waiting'))loadItems();
+  }catch(e){
+    btn.disabled=false;showErr('Dismiss failed: '+e.message);
+  }finally{clearTimeout(timer)}
+}
+
+async function promoAction(btn,kind,id,toastMsg){
+  const card=btn.closest('.card');btn.disabled=true;showErr('');
+  const ac=new AbortController();const timer=setTimeout(()=>ac.abort(),45000);
+  try{
+    const r=await fetch('/api/ack',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind,id,extra:{}}),signal:ac.signal});
+    const d=await r.json();
+    if(!r.ok||!d.ok)throw new Error(d.error||'HTTP '+r.status);
+    showToast(toastMsg);
+    await loadItems();
+  }catch(e){
+    btn.disabled=false;showErr('Action failed: '+(e.name==='AbortError'?'request timed out':e.message));
+  }finally{clearTimeout(timer)}
+}
+
+async function sweepAllSafe(btn){
+  btn.disabled=true;showErr('');
+  const ac=new AbortController();const timer=setTimeout(()=>ac.abort(),180000);
+  try{
+    const r=await fetch('/api/ack',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({kind:'promo_sweep_all',id:'all',extra:{}}),signal:ac.signal});
+    const d=await r.json();
+    if(!r.ok||!d.ok)throw new Error(d.error||'HTTP '+r.status);
+    showToast(`Swept ${d.swept||0} (held back ${d.held_back||0})`);
+    await loadItems();
+  }catch(e){
+    showErr('Sweep failed: '+(e.name==='AbortError'?'request timed out':e.message));
+  }finally{clearTimeout(timer);btn.disabled=false}
+}
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
+
+loadItems();
+</script>
+</body>
+</html>
